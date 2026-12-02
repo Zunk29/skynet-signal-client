@@ -213,7 +213,7 @@ impl Drop for Capture {
     }
 }
 
-fn input<T: SizedSample>(
+fn input<T: SizedSample + 'static>(
     device: &cpal::Device,
     config: &StreamConfig,
     convert: fn(&T) -> f32,
