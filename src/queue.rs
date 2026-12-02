@@ -5,9 +5,9 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Write},
     path::{Path, PathBuf},
-    ptr,
 };
 use uuid::Uuid;
+#[cfg(windows)]
 use windows_sys::Win32::{
     Foundation::LocalFree,
     Security::Cryptography::{
@@ -16,9 +16,12 @@ use windows_sys::Win32::{
 };
 use zeroize::Zeroizing;
 
+#[cfg(unix)]
+mod crypto;
+
 const MAX_FILE: u64 = 64 * 1024 * 1024;
 const MAX_QUEUE: u64 = 512 * 1024 * 1024;
-const STORAGE_ERROR: &str = "Не удалось открыть защищённую очередь Windows.";
+const STORAGE_ERROR: &str = "Не удалось открыть защищённую очередь записей.";
 
 #[derive(Deserialize, Serialize)]
 pub struct Recording {
@@ -30,14 +33,44 @@ pub struct Recording {
 }
 
 fn root() -> Result<PathBuf, &'static str> {
+    #[cfg(windows)]
     let path = PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or(STORAGE_ERROR)?)
         .join("SkyNet Signal")
         .join("outbox");
+    #[cfg(windows)]
     fs::create_dir_all(&path).map_err(|_| STORAGE_ERROR)?;
+    #[cfg(unix)]
+    let path = {
+        use std::os::unix::fs::DirBuilderExt;
+        let home = || std::env::home_dir().ok_or(STORAGE_ERROR);
+        #[cfg(target_os = "macos")]
+        let path = home()?.join("Library/Application Support/SkyNet Signal/outbox");
+        #[cfg(target_os = "linux")]
+        let path = std::env::var_os("XDG_STATE_HOME")
+            .map(PathBuf::from)
+            .filter(|value| value.is_absolute())
+            .map_or_else(|| home().map(|value| value.join(".local/state")), Ok)?
+            .join("skynet-signal/outbox");
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&path)
+            .map_err(|_| STORAGE_ERROR)?;
+        path
+    };
     Ok(path)
 }
 
+pub fn prepare() -> Result<(), &'static str> {
+    check_space()?;
+    #[cfg(unix)]
+    crypto::prepare(&root()?)?;
+    Ok(())
+}
+
+#[cfg(windows)]
 fn crypt(input: &[u8], encrypt: bool) -> Result<Vec<u8>, &'static str> {
+    use std::ptr;
     let source = CRYPT_INTEGER_BLOB {
         cbData: u32::try_from(input.len()).map_err(|_| STORAGE_ERROR)?,
         pbData: input.as_ptr().cast_mut(),
@@ -89,6 +122,9 @@ fn crypt(input: &[u8], encrypt: bool) -> Result<Vec<u8>, &'static str> {
     };
     Ok(output)
 }
+
+#[cfg(unix)]
+use crypto::crypt;
 
 fn entries(path: &Path) -> Result<Vec<PathBuf>, &'static str> {
     let mut files = Vec::new();
@@ -229,4 +265,14 @@ pub fn upload_one(
         return Ok(Some(job));
     }
     Ok(None)
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn dpapi_preserves_windows_outbox_format() {
+    let audio = b"RIFF test audio";
+    let sealed = crypt(audio, true).unwrap();
+    assert_ne!(sealed, audio);
+    assert_eq!(crypt(&sealed, false).unwrap(), audio);
+    assert!(crypt(&sealed[..sealed.len() - 1], false).is_err());
 }

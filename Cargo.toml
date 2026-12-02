@@ -3,20 +3,31 @@ name = "skynet-signal-client"
 version = "0.1.0"
 edition = "2021"
 publish = false
-description = "Native SkyNet Signal workstation for Windows"
+description = "Native SkyNet Signal workstation for Windows, macOS and Linux"
 
 [dependencies]
 chrono = { version = "0.4", features = ["serde"] }
+cpal = "0.15"
 eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
+libloading = "0.8"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "cookies", "json", "rustls-tls-native-roots"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+uuid = { version = "1", features = ["v4", "serde"] }
+webrtc-vad = "0.4"
 zeroize = "1"
 
 [target.'cfg(windows)'.dependencies]
-cpal = "0.15"
-libloading = "0.8"
 tray-icon = { version = "0.21", default-features = false }
-uuid = { version = "1", features = ["v4", "serde"] }
-webrtc-vad = "0.4"
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
+
+[target.'cfg(unix)'.dependencies]
+chacha20poly1305 = "0.10"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+keyring = { version = "3.6.3", features = ["apple-native"] }
+objc2-av-foundation = { version = "0.3.2", default-features = false, features = ["AVCaptureDevice", "AVMediaFormat", "block2"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "3.6.3", features = ["sync-secret-service", "crypto-rust", "vendored"] }

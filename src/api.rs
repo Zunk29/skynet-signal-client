@@ -3,7 +3,6 @@ use reqwest::blocking::{Client, Response};
 use reqwest::{StatusCode, Url};
 use serde::{de::DeserializeOwned, Deserialize};
 use std::{fmt, io::Read, time::Duration};
-#[cfg(windows)]
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -27,7 +26,6 @@ impl Error {
         matches!(self, Self::Http(StatusCode::UNAUTHORIZED))
     }
 
-    #[cfg(windows)]
     pub fn can_retry(&self) -> bool {
         matches!(
             self,
@@ -76,6 +74,7 @@ pub struct Work {
     pub work_date: Option<String>,
     pub quality: Option<Quality>,
     pub last_published_daily_summary: Option<Summary>,
+    pub last_published_daily_summary_availability: Option<String>,
     pub current_daily_summary_status: Option<String>,
 }
 
@@ -95,6 +94,7 @@ pub struct Quality {
     pub evaluated: u64,
     pub ratio: Option<f64>,
     pub criteria: Vec<Criterion>,
+    pub reason_code: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -165,7 +165,6 @@ impl Signal {
         })
     }
 
-    #[cfg(windows)]
     pub fn origin(&self) -> &str {
         self.origin.as_str()
     }
@@ -228,7 +227,6 @@ impl Signal {
         let _ = self.http.post(self.route(&["logout"])).send();
     }
 
-    #[cfg(windows)]
     pub fn upload(
         &self,
         session: &str,
@@ -311,5 +309,30 @@ mod tests {
     fn empty_metrics_are_not_zero() {
         let wall: Work = serde_json::from_str(r#"{"workSession":null,"workDate":null,"quality":null,"lastPublishedDailySummary":null}"#).unwrap();
         assert!(wall.quality.is_none());
+    }
+
+    #[test]
+    fn only_unauthorized_expires_the_session() {
+        assert!(Error::Http(StatusCode::UNAUTHORIZED).session_expired());
+        assert!(!Error::Http(StatusCode::FORBIDDEN).session_expired());
+        assert!(!Error::Http(StatusCode::TOO_MANY_REQUESTS).session_expired());
+        assert!(!Error::Network.session_expired());
+    }
+
+    #[test]
+    fn request_errors_explain_what_happened() {
+        for (status, message) in [
+            (401, "Вход не подтверждён или сессия завершена."),
+            (403, "У этой учётной записи нет доступа к операции."),
+            (404, "Смена или запись недоступна."),
+            (409, "Смена закрыта или запись конфликтует с уже принятой."),
+            (429, "Слишком много попыток. Повторите позже."),
+            (503, "Сервер отклонил запрос (HTTP 503)."),
+        ] {
+            assert_eq!(
+                Error::Http(StatusCode::from_u16(status).unwrap()).to_string(),
+                message
+            );
+        }
     }
 }

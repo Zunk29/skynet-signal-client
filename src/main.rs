@@ -1,9 +1,10 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod api;
-#[cfg(windows)]
 mod queue;
 mod recording;
+#[cfg(test)]
+mod tests;
 
 use api::{Error, Job, Location, Me, Signal, Work};
 use eframe::egui::{
@@ -16,7 +17,6 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-#[cfg(windows)]
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -39,11 +39,9 @@ enum Update {
 #[derive(Default)]
 struct Pending {
     task: Option<Receiver<Result<Update, Error>>>,
-    #[cfg(windows)]
     upload: Option<Receiver<UploadResult>>,
 }
 
-#[cfg(windows)]
 type UploadResult = Result<Option<Job>, (Option<Uuid>, Error)>;
 
 struct App {
@@ -58,13 +56,12 @@ struct App {
     pending: Pending,
     next_refresh: Instant,
     last_confirmed: Option<Instant>,
-    notice: Option<(String, bool)>,
+    notice: Option<String>,
+    request_error: Option<Error>,
     capture: Capture,
     recording_enabled: bool,
     capture_status: &'static str,
-    #[cfg(windows)]
     next_upload: Instant,
-    #[cfg(windows)]
     blocked: Vec<Uuid>,
     #[cfg(windows)]
     tray: Option<Tray>,
@@ -108,15 +105,14 @@ impl App {
             next_refresh: Instant::now(),
             last_confirmed: None,
             notice: None,
+            request_error: None,
             capture: Capture::new(),
             recording_enabled: false,
             capture_status: "Микрофон выключен",
-            #[cfg(windows)]
             next_upload: Instant::now(),
-            #[cfg(windows)]
             blocked: Vec::new(),
             #[cfg(windows)]
-            tray: Tray::create(),
+            tray: None,
             #[cfg(windows)]
             quitting: false,
         }
@@ -145,8 +141,9 @@ impl App {
         self.locations.clear();
         self.location = None;
         self.last_confirmed = None;
+        self.notice = None;
+        self.request_error = None;
         self.pending = Pending::default();
-        #[cfg(windows)]
         self.blocked.clear();
         self.connected.take().map(|(api, _)| api)
     }
@@ -196,15 +193,12 @@ impl App {
                     if me.role == "manager" && me.manager_id.is_some() {
                         self.connected = Some((api, me));
                         self.notice = None;
+                        self.request_error = None;
                         self.next_refresh = Instant::now();
-                        #[cfg(windows)]
-                        {
-                            self.next_upload = Instant::now();
-                        }
+                        self.next_upload = Instant::now();
                     } else {
                         thread::spawn(move || api.logout());
-                        self.notice =
-                            Some(("В этой версии используется кабинет менеджера.".into(), true));
+                        self.notice = Some("В этой версии используется кабинет менеджера.".into());
                     }
                 }
                 Ok(Update::Work(work, jobs)) => {
@@ -221,19 +215,18 @@ impl App {
                             *known = job;
                         }
                     }
-                    if self.notice.as_ref().is_some_and(|(_, err)| !err) {
-                        self.notice = None;
-                    }
+                    self.request_error = None;
                 }
                 Ok(Update::Locations(locations)) => {
                     self.locations = locations;
                     self.location = self.locations.first().map(|location| location.id.clone());
+                    self.request_error = None;
                 }
                 Err(error) => {
                     if error.session_expired() && self.connected.is_some() {
                         self.clear();
                     }
-                    self.notice = Some((error.to_string(), true));
+                    self.request_error = Some(error);
                 }
             }
         }
@@ -250,17 +243,14 @@ impl App {
                 .is_none_or(|at| at.elapsed() >= CAPTURE_LEASE)
         {
             self.disarm();
-            self.notice = Some((
+            self.notice = Some(
                 "Сервер не подтвердил смену. Микрофон остановлен, сохранённая очередь не удалена."
                     .into(),
-                true,
-            ));
+            );
         }
-        #[cfg(windows)]
         self.update_upload();
     }
 
-    #[cfg(windows)]
     fn update_upload(&mut self) {
         if let Some(result) = self
             .pending
@@ -286,7 +276,7 @@ impl App {
                     } else if let Some(id) = id.filter(|_| !error.can_retry()) {
                         self.blocked.push(id);
                     }
-                    self.notice = Some((error.to_string(), true));
+                    self.notice = Some(error.to_string());
                 }
             }
         }
@@ -315,16 +305,10 @@ impl App {
                 .last_confirmed
                 .is_none_or(|at| at.elapsed() >= CAPTURE_LEASE)
             {
-                self.notice = Some(("Сначала обновите смену на сервере.".into(), true));
+                self.notice = Some("Сначала обновите смену на сервере.".into());
                 return;
             }
-            #[cfg(windows)]
             let origin = api.origin();
-            #[cfg(not(windows))]
-            let origin = {
-                let _ = api;
-                ""
-            };
             let manager = me.manager_id.as_deref().unwrap_or_default();
             let shift = shift.id.clone();
             match self.capture.arm(origin, manager, &shift) {
@@ -332,7 +316,7 @@ impl App {
                     self.recording_enabled = true;
                     self.capture_status = "Микрофон запускается";
                 }
-                Err(error) => self.notice = Some((error.into(), true)),
+                Err(error) => self.notice = Some(error.into()),
             }
         }
     }
@@ -366,9 +350,10 @@ impl App {
                             let login = self.login.trim().to_owned();
                             let password = std::mem::replace(&mut self.password, Zeroizing::new(String::new()));
                             self.notice = None;
+                            self.request_error = None;
                             self.submit(move || api.login(&login, password).map(|me| Update::Login(api, me)));
                         }
-                        Err(error) => self.notice = Some((error.to_string(), true)),
+                        Err(error) => self.request_error = Some(error),
                     }
                 }
             });
@@ -385,13 +370,11 @@ impl App {
                     if let Some(api) = self.clear() {
                         thread::spawn(move || api.logout());
                     }
-                    self.notice = None;
                 }
                 if ui
                     .add_enabled(self.pending.task.is_none(), egui::Button::new("Обновить"))
                     .clicked()
                 {
-                    self.notice = None;
                     self.refresh();
                 }
             });
@@ -469,13 +452,9 @@ impl App {
                         {
                             let (api, me) = self.connected.as_ref().unwrap();
                             let api = api.clone();
-                            #[cfg(windows)]
                             let manager = me.manager_id.clone().unwrap_or_default();
-                            #[cfg(not(windows))]
-                            let _ = me;
                             let id = id.clone();
                             self.submit(move || {
-                                #[cfg(windows)]
                                 queue::ensure_sent(api.origin(), &manager, &id)
                                     .map_err(Error::Invalid)?;
                                 api.close_shift(&id)?;
@@ -486,6 +465,14 @@ impl App {
                     }
                 } else {
                     ui.heading("Нет открытой смены");
+                    if let Some(work) = &self.work {
+                        if let Some(session) = &work.work_session {
+                            ui.label(muted(format!("Последняя смена: {}", session.location_name)));
+                            if let Some(date) = &work.work_date {
+                                ui.label(muted(format!("Рабочий день {date} · Москва")));
+                            }
+                        }
+                    }
                     if self.locations.is_empty() {
                         if ui
                             .add_enabled(self.pending.task.is_none(), primary("Выбрать локацию"))
@@ -541,11 +528,9 @@ impl App {
                 ui.add_space(14.0);
                 ui.separator();
                 ui.label(RichText::new("Отправленные записи").strong());
-                #[cfg(windows)]
                 if self.pending.upload.is_some() {
                     ui.label(muted("Отправка или проверка очереди…"));
                 }
-                #[cfg(windows)]
                 if !self.blocked.is_empty() && ui.button("Повторить отложенные отправки").clicked()
                 {
                     self.blocked.clear();
@@ -578,6 +563,14 @@ impl App {
                                 .strong()
                                 .color(ACCENT),
                         );
+                    } else {
+                        let reason = match q.reason_code.as_deref() {
+                            Some("zero_base") => "Нет оценённых действий.",
+                            Some("unknown_rubric_rule") => "Правило оценки неизвестно.",
+                            Some("incompatible_rubrics") => "Версии методички несовместимы.",
+                            _ => "Причина не указана.",
+                        };
+                        ui.label(muted(format!("Доля не рассчитана. {reason}")));
                     }
                     for criterion in &q.criteria {
                         ui.label(format!(
@@ -592,6 +585,12 @@ impl App {
                 ui.separator();
                 ui.label(RichText::new("Опубликованный итог").strong());
                 let work = self.work.as_ref();
+                let current_status =
+                    match work.and_then(|work| work.current_daily_summary_status.as_deref()) {
+                        Some("pending" | "processing") => Some("Итог текущего дня готовится."),
+                        Some("failed") => Some("Не удалось сформировать итог текущего дня."),
+                        _ => None,
+                    };
                 if let Some(summary) =
                     work.and_then(|work| work.last_published_daily_summary.as_ref())
                 {
@@ -611,34 +610,22 @@ impl App {
                     {
                         ui.label(text);
                     }
-                } else {
-                    let label =
-                        match work.and_then(|work| work.current_daily_summary_status.as_deref()) {
-                            Some("pending" | "processing") => "Итог готовится.",
-                            _ => "Итог пока не опубликован.",
-                        };
-                    ui.label(muted(label));
+                } else if work
+                    .and_then(|work| work.last_published_daily_summary_availability.as_deref())
+                    == Some("unavailable")
+                {
+                    ui.label(muted("Опубликованный итог недоступен."));
+                } else if current_status.is_none() {
+                    ui.label(muted("Итог пока не опубликован."));
+                }
+                if let Some(status) = current_status {
+                    ui.label(muted(status));
                 }
             });
         });
     }
-}
 
-impl eframe::App for App {
-    fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
-        ctx.request_repaint_after(Duration::from_millis(250));
-        self.update_network();
-        if let Some(status) = self.capture.state() {
-            self.capture_status = status;
-            if !matches!(
-                status,
-                "Ожидает приветствия" | "Идёт запись" | "Микрофон запускается"
-            ) {
-                self.recording_enabled = false;
-            }
-        }
-        #[cfg(windows)]
-        self.update_tray(ctx);
+    fn draw(&mut self, ctx: &egui::Context) {
         egui::TopBottomPanel::top("brand")
             .frame(
                 Frame::new()
@@ -651,7 +638,7 @@ impl eframe::App for App {
                     ui.label(RichText::new("Signal").size(22.0).strong());
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(muted(if self.connected.is_none() {
-                            "Windows · Desktop"
+                            "Рабочее место менеджера"
                         } else if self
                             .last_confirmed
                             .is_some_and(|time| time.elapsed() < Duration::from_secs(30))
@@ -672,16 +659,35 @@ impl eframe::App for App {
                     } else {
                         self.sign_in(ui);
                     }
-                    if let Some((notice, error)) = &self.notice {
+                    if let Some(error) = &self.request_error {
                         ui.add_space(12.0);
-                        ui.label(RichText::new(notice).color(if *error {
-                            WARNING
-                        } else {
-                            ACCENT
-                        }));
+                        ui.label(RichText::new(error.to_string()).color(WARNING));
+                    }
+                    if let Some(notice) = &self.notice {
+                        ui.add_space(12.0);
+                        ui.label(RichText::new(notice).color(WARNING));
                     }
                 });
             });
+    }
+}
+
+impl eframe::App for App {
+    fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        ctx.request_repaint_after(Duration::from_millis(250));
+        self.update_network();
+        if let Some(status) = self.capture.state() {
+            self.capture_status = status;
+            if !matches!(
+                status,
+                "Ожидает приветствия" | "Идёт запись" | "Микрофон запускается"
+            ) {
+                self.recording_enabled = false;
+            }
+        }
+        #[cfg(windows)]
+        self.update_tray(ctx);
+        self.draw(ctx);
     }
 }
 
@@ -801,6 +807,14 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "SkyNet Signal",
         options,
-        Box::new(|cc| Ok(Box::new(App::new(&cc.egui_ctx)))),
+        Box::new(|cc| {
+            let app = App::new(&cc.egui_ctx);
+            #[cfg(windows)]
+            let app = App {
+                tray: Tray::create(),
+                ..app
+            };
+            Ok(Box::new(app))
+        }),
     )
 }

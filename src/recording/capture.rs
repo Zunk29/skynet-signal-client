@@ -5,7 +5,7 @@ use cpal::{SampleFormat, SizedSample, Stream, StreamConfig};
 use libloading::Library;
 use std::collections::VecDeque;
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::sync::Arc;
@@ -43,21 +43,30 @@ struct Recognizer {
 impl Recognizer {
     fn load() -> Option<Self> {
         let base = std::env::current_exe().ok()?.parent()?.to_path_buf();
-        let model_path = base.join("models").join("vosk-model-small-ru-0.22");
-        if !Path::new(&model_path).is_dir() {
+        let (library, resources) = vosk_paths(&base);
+        let model_path = resources.join("models/vosk-model-small-ru-0.22");
+        if !model_path.is_dir() {
             return None;
         }
-        let model_path = CString::new(model_path.to_str()?).ok()?;
-        // The runtime and model are provisioned next to the executable by the operator.
-        // Never load a bare DLL name from the current working directory.
-        let library: Library = unsafe {
-            libloading::os::windows::Library::load_with_flags(
-                base.join("libvosk.dll"),
-                0x0000_0100 | 0x0000_0800, // DLL directory and System32 only
-            )
-        }
-        .ok()?
-        .into();
+        let model_path = CString::new(model_path.as_os_str().as_encoded_bytes()).ok()?;
+        // The path is absolute and relative to the installed application.
+        #[cfg(windows)]
+        let library: Library = {
+            use libloading::os::windows::{
+                Library as WindowsLibrary, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR,
+                LOAD_LIBRARY_SEARCH_SYSTEM32,
+            };
+            unsafe {
+                WindowsLibrary::load_with_flags(
+                    library,
+                    LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
+                )
+            }
+            .ok()?
+            .into()
+        };
+        #[cfg(unix)]
+        let library = unsafe { Library::new(library) }.ok()?;
         unsafe {
             let new_model = *library.get::<ModelNew>(b"vosk_model_new\0").ok()?;
             let new_recognizer = *library
@@ -125,6 +134,35 @@ impl Recognizer {
     }
 }
 
+fn vosk_paths(executable_dir: &Path) -> (PathBuf, PathBuf) {
+    #[cfg(windows)]
+    let name = "libvosk.dll";
+    #[cfg(target_os = "linux")]
+    let name = "libvosk.so";
+    #[cfg(target_os = "macos")]
+    let name = "libvosk.dylib";
+    #[cfg(target_os = "macos")]
+    if executable_dir.ends_with("Contents/MacOS") {
+        let contents = executable_dir
+            .parent()
+            .expect("Contents/MacOS has a parent");
+        return (
+            contents.join("Frameworks").join(name),
+            contents.join("Resources"),
+        );
+    }
+    (executable_dir.join(name), executable_dir.to_path_buf())
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn mac_bundle_loads_vosk_only_from_its_own_frameworks_and_resources() {
+    let app = Path::new("/Applications/SkyNet Signal.app/Contents");
+    let (library, resources) = vosk_paths(&app.join("MacOS"));
+    assert_eq!(library, app.join("Frameworks/libvosk.dylib"));
+    assert_eq!(resources, app.join("Resources"));
+}
+
 impl Drop for Recognizer {
     fn drop(&mut self) {
         unsafe {
@@ -137,6 +175,42 @@ impl Drop for Recognizer {
 enum Control {
     Stop,
     Toggle,
+}
+
+#[cfg(target_os = "macos")]
+fn allow_microphone(control: &Receiver<Control>) -> Result<bool, &'static str> {
+    use objc2_av_foundation::{AVAuthorizationStatus, AVCaptureDevice, AVMediaTypeAudio};
+
+    const DENIED: &str =
+        "Нет разрешения на микрофон. Проверьте «Конфиденциальность и безопасность» в macOS.";
+    // AVFoundation calls back on its own queue. Do not start CoreAudio until permission is granted.
+    let media = unsafe { AVMediaTypeAudio }.ok_or(DENIED)?;
+    match unsafe { AVCaptureDevice::authorizationStatusForMediaType(media) } {
+        AVAuthorizationStatus::Authorized => Ok(true),
+        AVAuthorizationStatus::NotDetermined => {
+            let (send, receive) = mpsc::sync_channel(1);
+            let callback = block2::RcBlock::new(move |allowed| {
+                let _ = send.try_send(allowed);
+            });
+            unsafe {
+                AVCaptureDevice::requestAccessForMediaType_completionHandler(media, &callback)
+            };
+            loop {
+                if matches!(
+                    control.try_recv(),
+                    Ok(Control::Stop) | Err(mpsc::TryRecvError::Disconnected)
+                ) {
+                    return Ok(false);
+                }
+                match receive.recv_timeout(Duration::from_millis(100)) {
+                    Ok(allowed) if allowed.as_bool() => return Ok(true),
+                    Err(RecvTimeoutError::Timeout) => continue,
+                    _ => return Err(DENIED),
+                }
+            }
+        }
+        _ => Err(DENIED),
+    }
 }
 
 pub struct Capture {
@@ -158,7 +232,6 @@ impl Capture {
         if self.is_busy() {
             return Err("Микрофон ещё освобождается.");
         }
-        queue::check_space()?;
         let (control, commands) = mpsc::channel();
         let (status, receiver) = mpsc::channel();
         self.control = Some(control);
@@ -268,8 +341,13 @@ fn record(
     control: Receiver<Control>,
     status: &Sender<&'static str>,
 ) -> Result<(), &'static str> {
+    queue::prepare()?;
     let mut vosk = Recognizer::load()
-        .ok_or("Не загрузилась локальная модель Vosk. Проверьте модели и DLL.")?;
+        .ok_or("Не загрузилась локальная модель Vosk. Проверьте установку приложения.")?;
+    #[cfg(target_os = "macos")]
+    if !allow_microphone(&control)? {
+        return Ok(());
+    }
     let device = cpal::default_host()
         .default_input_device()
         .ok_or("Микрофон не найден.")?;
@@ -285,6 +363,13 @@ fn record(
             &device,
             &config,
             |v: &i16| *v as f32 / 32768.0,
+            sender,
+            gap.clone(),
+        ),
+        SampleFormat::I32 => input(
+            &device,
+            &config,
+            |v: &i32| *v as f32 / 2_147_483_648.0,
             sender,
             gap.clone(),
         ),

@@ -1,7 +1,5 @@
-#[cfg(any(windows, test))]
 const RATE: u32 = 16_000;
 
-#[cfg(any(windows, test))]
 fn phrase(text: &str, greeting: bool) -> bool {
     let text = text.to_lowercase().replace('ё', "е");
     let words: Vec<_> = text
@@ -17,7 +15,6 @@ fn phrase(text: &str, greeting: bool) -> bool {
     })
 }
 
-#[cfg(any(windows, test))]
 fn wav(pcm: &[i16]) -> Vec<u8> {
     let size = (pcm.len() * 2) as u32;
     let mut out = Vec::with_capacity(44 + size as usize);
@@ -39,46 +36,43 @@ fn wav(pcm: &[i16]) -> Vec<u8> {
     out
 }
 
-#[cfg(windows)]
-mod windows;
-
-#[cfg(windows)]
-pub use windows::*;
-
-#[cfg(not(windows))]
-pub struct Capture;
-
-#[cfg(not(windows))]
-impl Capture {
-    pub fn new() -> Self {
-        Self
-    }
-    pub fn arm(&mut self, _: &str, _: &str, _: &str) -> Result<(), &'static str> {
-        Err("Нативный захват доступен в сборке Windows.")
-    }
-    pub fn disarm(&mut self) {}
-    pub fn is_busy(&self) -> bool {
-        false
-    }
-    pub fn state(&mut self) -> Option<&'static str> {
-        None
-    }
-    pub fn manual(&self) {}
-}
+mod capture;
+pub use capture::Capture;
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn matches_whole_phrases_and_valid_wav_layout() {
-        assert!(phrase("Добрый день! Чем помочь?", true));
-        assert!(!phrase("недобрый день", true));
+    fn recognizes_whole_phrases_in_the_right_phase() {
+        for greeting in ["Добрый день! Чем помочь?", "Добрый вечер", "ДОБРОЕ, УТРО!"]
+        {
+            assert!(phrase(greeting, true), "{greeting}");
+            assert!(!phrase(greeting, false), "{greeting}");
+        }
+        for other in ["недобрый день", "добрый рабочий день", "до свидания", ""]
+        {
+            assert!(!phrase(other, true), "{other}");
+        }
         assert!(phrase("Спасибо, до свидания.", false));
-        let bytes = wav(&[-1, 0, 1]);
+        assert!(!phrase("до свиданиям", false));
+    }
+
+    #[test]
+    fn writes_server_compatible_pcm16_mono_with_signed_samples() {
+        let bytes = wav(&[i16::MIN, -1, 0, 1, i16::MAX]);
         assert_eq!(&bytes[0..4], b"RIFF");
         assert_eq!(&bytes[4..8], &(bytes.len() as u32 - 8).to_le_bytes());
+        assert_eq!(&bytes[8..16], b"WAVEfmt ");
+        assert_eq!(&bytes[16..20], &16_u32.to_le_bytes()); // PCM format chunk size
+        assert_eq!(&bytes[20..22], &1_u16.to_le_bytes()); // PCM
+        assert_eq!(&bytes[22..24], &1_u16.to_le_bytes()); // Mono
         assert_eq!(&bytes[24..28], &16_000_u32.to_le_bytes());
-        assert_eq!(&bytes[44..], &[255, 255, 0, 0, 1, 0]);
+        assert_eq!(&bytes[28..32], &32_000_u32.to_le_bytes()); // Bytes per second
+        assert_eq!(&bytes[32..34], &2_u16.to_le_bytes()); // Bytes per sample
+        assert_eq!(&bytes[34..36], &16_u16.to_le_bytes()); // Bits per sample
+        assert_eq!(&bytes[36..40], b"data");
+        assert_eq!(&bytes[40..44], &10_u32.to_le_bytes());
+        assert_eq!(&bytes[44..], &[0, 128, 255, 255, 0, 0, 1, 0, 255, 127]);
     }
 }
