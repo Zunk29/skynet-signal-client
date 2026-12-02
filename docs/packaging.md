@@ -8,8 +8,9 @@
 ## Linux AppImage
 
 Сборочная среда CI — Ubuntu 22.04 x64 (glibc 2.35). Для запуска нужны
-графический сеанс X11 или Wayland с OpenGL/EGL и `libxkbcommon`, рабочий ввод
+графический сеанс X11 или Wayland с OpenGL/EGL, рабочий ввод
 через ALSA (в том числе через настроенный ALSA-плагин PipeWire) и ALSA runtime.
+Библиотеки раскладки клавиатуры XKB/X11 входят в AppImage.
 Для зашифрованной очереди нужен доступ к **Secret Service** в пользовательском
 сеансе D-Bus (например, GNOME Keyring) и разблокированная связка ключей.
 Статистику можно открыть и без Secret Service, а запись требует шифрования.
@@ -26,8 +27,9 @@ chmod +x SkyNet-Signal-linux-x86_64.AppImage
 
 ## Локальная упаковка
 
-Нужны Rust stable и Python 3.11+. Для Linux на Ubuntu установите
-`libasound2-dev`, `pkg-config` и стандартные C/C++ build tools. Для macOS
+Нужны Rust stable и Python 3.11+. Для Linux на Ubuntu 22.04 установите
+`libasound2-dev`, `libxkbcommon0`, `libxkbcommon-x11-0`, `libxcb-xkb1`,
+`pkg-config` и стандартные C/C++ build tools. Для macOS
 установите Xcode Command Line Tools; задайте `MACOSX_DEPLOYMENT_TARGET=13.0`.
 Для Windows см. [сборку из исходников](local-build.md).
 

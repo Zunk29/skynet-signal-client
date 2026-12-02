@@ -195,7 +195,23 @@ def linux(binary, cache, stage, output):
     library = folder / "libvosk.so"
     unpack_member(download(cache, "vosk-linux.zip"), "vosk-linux-x86_64-0.3.45/libvosk.so", library)
     check_vosk(library, folder)
-    (stage / "AppRun").symlink_to(f"usr/bin/{EXECUTABLE}")
+    libraries = stage / "usr/lib"
+    libraries.mkdir()
+    for package, soname in (
+        ("libxkbcommon0", "libxkbcommon.so.0"),
+        ("libxkbcommon-x11-0", "libxkbcommon-x11.so.0"),
+        ("libxcb-xkb1", "libxcb-xkb.so.1"),
+    ):
+        shutil.copy2(Path("/usr/lib/x86_64-linux-gnu") / soname, libraries)
+        shutil.copy2(Path("/usr/share/doc") / package / "copyright", folder / f"{package}-LICENSE.txt")
+    launcher = stage / "AppRun"
+    launcher.write_text(
+        '#!/bin/sh\nset -eu\nhere=$(dirname -- "$(readlink -f -- "$0")")\n'
+        'export LD_LIBRARY_PATH="$here/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"\n'
+        f'exec "$here/usr/bin/{EXECUTABLE}" "$@"\n',
+        encoding="utf-8",
+    )
+    launcher.chmod(0o755)
     shutil.copy2(ROOT / "assets/skynet-signal.svg", stage)
     (stage / "skynet-signal.desktop").write_text(
         "[Desktop Entry]\nType=Application\nName=SkyNet Signal\nExec=skynet-signal-client\n"
