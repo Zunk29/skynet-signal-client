@@ -1,0 +1,28 @@
+name: Windows client
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal --component rustfmt
+      - run: cargo +stable fmt --all -- --check
+      - run: cargo +stable test --locked
+      - run: cargo +stable build --locked --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: skynet-signal-client-windows
+          path: |
+            target/release/skynet-signal-client.exe
+            README.md
+            docs/integration.md
+            assets/Onest-LICENSE.txt
+          if-no-files-found: error

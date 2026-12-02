@@ -1,0 +1,10 @@
+/target/
+/.env
+/.env.*
+/.local/
+/models/
+*.wav
+*.pending
+*.saving
+*.log
+.DS_Store

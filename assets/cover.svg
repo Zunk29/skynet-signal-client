@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="300" viewBox="0 0 1100 300" role="img" aria-labelledby="title description">
+  <title id="title">SkyNet Signal</title>
+  <desc id="description">Нативное рабочее место менеджера. Запись визитов и статистика смены.</desc>
+  <defs>
+    <linearGradient id="background" x1="0" x2="1" y1="0" y2="1">
+      <stop stop-color="#121e2c"/>
+      <stop offset="1" stop-color="#0b121a"/>
+    </linearGradient>
+    <linearGradient id="wave" x1="0" x2="1">
+      <stop stop-color="#285853"/>
+      <stop offset=".62" stop-color="#5de5bb"/>
+      <stop offset="1" stop-color="#285853"/>
+    </linearGradient>
+  </defs>
+  <rect x="1" y="1" width="1098" height="298" rx="26" fill="url(#background)" stroke="#263949" stroke-width="2"/>
+  <path d="M624 63h374M624 112h374M624 161h374M624 210h374M624 259h374" stroke="#1b2b3a"/>
+  <path d="M656 62v197m57-197v197m57-197v197m57-197v197m57-197v197m57-197v197" stroke="#1b2b3a"/>
+  <path d="M604 160h32l14 22 17-44 17 70 17-99 18 51 18 7 12-29 17 66 17-123 17 168 17-181 17 111 18-56 12 55 18-17 17-37 16 81 18-58 15 13h78" fill="none" stroke="url(#wave)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="817" cy="68" r="6" fill="#5de5bb"/>
+  <text x="65" y="78" fill="#5de5bb" font-family="system-ui,sans-serif" font-weight="700" font-size="15" letter-spacing="4">SKYNET / WINDOWS WORKSTATION</text>
+  <text x="62" y="163" fill="#e8f1f9" font-family="system-ui,sans-serif" font-weight="750" font-size="72" letter-spacing="-2">SkyNet Signal</text>
+  <text x="66" y="210" fill="#9fb5c9" font-family="system-ui,sans-serif" font-size="19">Запись визитов. Статистика смены.</text>
+  <rect x="66" y="239" width="125" height="26" rx="13" fill="#153e38"/>
+  <text x="128" y="257" fill="#5de5bb" font-family="system-ui,sans-serif" font-size="12" font-weight="700" text-anchor="middle" letter-spacing="1">RUST DESKTOP</text>
+</svg>
